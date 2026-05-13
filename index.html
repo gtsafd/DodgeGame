@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Asteroid Dodge</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#000; overflow:hidden; font-family:-apple-system,sans-serif; touch-action:none; }
+  canvas { display:block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+let W, H;
+function resize() { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+resize();
+window.addEventListener('resize', resize);
+
+// ── Zones ────────────────────────────────────────────────────────────────────
+const ZONES = [
+  { name:'Глубокий космос', t:0,   bg:['#04041f','#000008'], accent:'#00eeff',
+    starCols:['#ffffff','#ffffff','#00eeff','#99ccff'],
+    astCols:['#888888','#667766','#6a5a4a'] },
+  { name:'Туманность',      t:25,  bg:['#1f0530','#0a001a'], accent:'#cc55ff',
+    starCols:['#ffffff','#dd88ff','#ff88cc','#00eeff'],
+    astCols:['#7733aa','#6622aa','#554466'] },
+  { name:'Солнечный шторм', t:55,  bg:['#330800','#0f0100'], accent:'#ff8800',
+    starCols:['#ffffff','#ffee00','#ff8800','#ffcc44'],
+    astCols:['#993311','#aa5511','#7a3008'] },
+  { name:'Чужая галактика', t:90,  bg:['#001a0f','#000a05'], accent:'#44ff88',
+    starCols:['#ffffff','#44ff88','#00eeff','#88ffcc'],
+    astCols:['#226633','#1a5528','#184422'] },
+  { name:'Варп-скорость',   t:130, bg:['#050510','#000003'], accent:'#ffffff',
+    starCols:['#ffffff','#ffffff','#00eeff','#ffffff'],
+    astCols:['#aaaacc','#ccccee','#00eeff'] }
+];
+function getZone(elapsed) {
+  let z = ZONES[0];
+  for (const zone of ZONES) { if (elapsed >= zone.t) z = zone; }
+  return z;
+}
+
+// ── Stars ────────────────────────────────────────────────────────────────────
+let stars = [];
+function initStars() {
+  stars = [];
+  for (let i=0;i<45;i++) stars.push({x:Math.random()*W,y:Math.random()*H,s:Math.random()*1.2+0.3,spd:Math.random()*0.5+0.3,op:Math.random()*0.35+0.15,col:'#fff'});
+  for (let i=0;i<30;i++) stars.push({x:Math.random()*W,y:Math.random()*H,s:Math.random()*1.5+0.8,spd:Math.random()*0.9+0.9,op:Math.random()*0.35+0.40,col:'#fff'});
+  for (let i=0;i<20;i++) stars.push({x:Math.random()*W,y:Math.random()*H,s:Math.random()*1.5+1.5,spd:Math.random()*1.8+2.2,op:Math.random()*0.30+0.65,col:'#fff'});
+}
+
+// ── Asteroids ────────────────────────────────────────────────────────────────
+let asteroids = [];
+function makeAsteroid(zone, elapsed) {
+  const n = 7 + Math.floor(Math.random()*4);
+  const pts = [];
+  for (let i=0;i<n;i++) {
+    const a = (i/n)*Math.PI*2;
+    const r = 0.52 + Math.random()*0.48;
+    pts.push([Math.cos(a)*r, Math.sin(a)*r]);
+  }
+  const size = 22 + Math.random()*32;
+  const spd  = (2.4 + Math.random()*3.4) * (1 + elapsed/26);
+  const col  = zone.astCols[Math.floor(Math.random()*zone.astCols.length)];
+  return { x:size/2+Math.random()*(W-size), y:-size, size, spd, pts,
+           rot:Math.random()*Math.PI*2, rotSpd:(Math.random()-0.5)*0.09, col };
+}
+
+// ── Particles ────────────────────────────────────────────────────────────────
+let particles = [];
+function explode(x, y, accent) {
+  const cols = ['#ffee00','#ff8800','#ff3300','#ffffff',accent];
+  for (let i=0;i<32;i++) {
+    const a=Math.random()*Math.PI*2, spd=2+Math.random()*9;
+    particles.push({x,y,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd-2.5,life:1,
+                    col:cols[Math.floor(Math.random()*cols.length)],r:2+Math.random()*5});
+  }
+}
+
+// ── State ────────────────────────────────────────────────────────────────────
+let state='menu', playerX, score, highScore, elapsed, lastTime, spawnAccum,
+    zone, playerAlive;
+highScore = +localStorage.getItem('astHS')||0;
+
+function startGame() {
+  playerX=W/2; score=0; elapsed=0; spawnAccum=0;
+  asteroids=[]; particles=[]; playerAlive=true;
+  zone=ZONES[0]; zoneNotif=null; zoneNotifOpacity=0;
+  initStars();
+  state='play'; lastTime=null;
+  requestAnimationFrame(loop);
+}
+
+// ── Draw helpers ─────────────────────────────────────────────────────────────
+function drawBg(z) {
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,z.bg[0]); g.addColorStop(1,z.bg[1]);
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  if (z.name==='Туманность') {
+    [[0.25,0.30],[0.75,0.55],[0.50,0.75]].forEach(([px,py])=>{
+      const rg=ctx.createRadialGradient(px*W,py*H,0,px*W,py*H,W*0.45);
+      rg.addColorStop(0,'rgba(120,30,180,0.07)'); rg.addColorStop(1,'transparent');
+      ctx.fillStyle=rg; ctx.fillRect(0,0,W,H);
+    });
+  }
+  if (z.name==='Солнечный шторм') {
+    const rg=ctx.createRadialGradient(W/2,0,0,W/2,0,H*0.8);
+    rg.addColorStop(0,'rgba(255,120,0,0.14)'); rg.addColorStop(1,'transparent');
+    ctx.fillStyle=rg; ctx.fillRect(0,0,W,H);
+  }
+  if (z.name==='Чужая галактика') {
+    const rg=ctx.createRadialGradient(W/2,H/2,0,W/2,H/2,W*0.7);
+    rg.addColorStop(0,'rgba(30,180,80,0.09)'); rg.addColorStop(1,'transparent');
+    ctx.fillStyle=rg; ctx.fillRect(0,0,W,H);
+  }
+}
+
+function drawStars(z) {
+  const isWarp = z.name==='Варп-скорость';
+  stars.forEach((s,i)=>{
+    const col=z.starCols[i%z.starCols.length];
+    ctx.save(); ctx.globalAlpha=s.op;
+    if (isWarp) {
+      ctx.strokeStyle=col; ctx.lineWidth=s.s*0.45;
+      ctx.beginPath(); ctx.moveTo(s.x,s.y); ctx.lineTo(s.x,s.y-s.s*9); ctx.stroke();
+    } else {
+      ctx.fillStyle=col; ctx.beginPath(); ctx.arc(s.x,s.y,s.s,0,Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  });
+}
+
+function drawAsteroid(a) {
+  ctx.save(); ctx.translate(a.x,a.y); ctx.rotate(a.rot);
+  const r=a.size/2;
+  const g=ctx.createRadialGradient(0,0,0,0,0,r);
+  g.addColorStop(0,a.col+'dd'); g.addColorStop(1,a.col+'66');
+  ctx.fillStyle=g; ctx.shadowColor=a.col+'88'; ctx.shadowBlur=6;
+  ctx.beginPath(); ctx.moveTo(a.pts[0][0]*r,a.pts[0][1]*r);
+  for (let i=1;i<a.pts.length;i++) ctx.lineTo(a.pts[i][0]*r,a.pts[i][1]*r);
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+
+function drawUFO(x, y, accent) {
+  ctx.save(); ctx.translate(x,y);
+  const dw=Math.min(W*0.145,58), dh=dw*0.32;
+  const dmw=dw*0.48, dmh=dw*0.56;
+  const dy=dh*0.3;
+
+  // Underside glow
+  const gg=ctx.createRadialGradient(0,dy+dh*0.6,0,0,dy+dh*0.6,dw*0.7);
+  gg.addColorStop(0,accent+'44'); gg.addColorStop(1,'transparent');
+  ctx.fillStyle=gg; ctx.beginPath(); ctx.ellipse(0,dy+dh*0.6,dw*0.7,dh*1.1,0,0,Math.PI*2); ctx.fill();
+
+  // Dome
+  const domeY=dy-dmh*0.5;
+  const dg=ctx.createLinearGradient(0,domeY-dmh*0.5,0,domeY+dmh*0.5);
+  dg.addColorStop(0,'rgba(255,255,255,0.95)'); dg.addColorStop(0.5,accent+'cc'); dg.addColorStop(1,accent+'44');
+  ctx.fillStyle=dg; ctx.shadowColor=accent; ctx.shadowBlur=12;
+  ctx.beginPath(); ctx.ellipse(0,domeY,dmw/2,dmh/2,0,0,Math.PI*2); ctx.fill(); ctx.shadowBlur=0;
+
+  // Disk
+  const dkG=ctx.createLinearGradient(0,dy-dh/2,0,dy+dh/2);
+  dkG.addColorStop(0,'#d4d4d4'); dkG.addColorStop(0.5,'#909090'); dkG.addColorStop(1,'#505050');
+  ctx.fillStyle=dkG; ctx.beginPath(); ctx.ellipse(0,dy,dw/2,dh/2,0,0,Math.PI*2); ctx.fill();
+
+  // Rim
+  ctx.strokeStyle='rgba(255,255,255,0.35)'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.ellipse(0,dy-dh*0.1,dw*0.44,dh*0.3,0,0,Math.PI*2); ctx.stroke();
+
+  // Lights
+  const lc=['#ff4444','#ffee00','#44ff66','#00eeff','#ff8800'];
+  const lsz=dw*0.092;
+  for (let i=0;i<5;i++) {
+    const a=(i/5)*Math.PI*2-Math.PI/2;
+    const lx=Math.cos(a)*dw*0.38, ly=dy+Math.sin(a)*dh*0.28;
+    ctx.shadowColor=lc[i]; ctx.shadowBlur=5; ctx.fillStyle=lc[i];
+    ctx.beginPath(); ctx.arc(lx,ly,lsz/2,0,Math.PI*2); ctx.fill();
+  }
+  ctx.shadowBlur=0; ctx.restore();
+}
+
+function drawParticles() {
+  particles.forEach(p=>{
+    ctx.save(); ctx.globalAlpha=Math.max(0,p.life);
+    ctx.fillStyle=p.col; ctx.shadowColor=p.col; ctx.shadowBlur=5;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill(); ctx.restore();
+  });
+}
+
+function drawHUD() {
+  ctx.save(); ctx.textAlign='right';
+  ctx.fillStyle='#fff'; ctx.font=`900 ${Math.min(W*0.11,44)}px -apple-system,sans-serif`;
+  ctx.shadowColor='rgba(0,0,0,0.5)'; ctx.shadowBlur=6;
+  ctx.fillText(String(score).padStart(5,'0'),W-18,76);
+  if (highScore>0) {
+    ctx.font=`500 13px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.42)';
+    ctx.fillText('Рекорд: '+String(highScore).padStart(5,'0'),W-18,96);
+  }
+  ctx.textAlign='left';
+  ctx.font=`600 11px -apple-system,sans-serif`; ctx.fillStyle=zone.accent+'bb';
+  ctx.fillText(zone.name,18,68);
+  ctx.font=`300 9px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.20)';
+  ctx.fillText('by Alex Kozak',18,84);
+  ctx.restore();
+}
+
+// ── Zone notification ─────────────────────────────────────────────────────────
+let zoneNotif=null, zoneNotifOpacity=0;
+function showZoneNotif(name) { zoneNotif=name; zoneNotifOpacity=1; }
+function drawZoneNotif() {
+  if (!zoneNotif||zoneNotifOpacity<=0) return;
+  ctx.save(); ctx.globalAlpha=zoneNotifOpacity; ctx.textAlign='center';
+  const text='→ '+zoneNotif;
+  ctx.font=`600 17px -apple-system,sans-serif`;
+  const tw=ctx.measureText(text).width+44,th=38,tx=W/2-tw/2,ty=H/2-th/2;
+  ctx.fillStyle='rgba(0,0,0,0.55)';
+  roundRect(ctx,tx,ty,tw,th,19); ctx.fill();
+  ctx.fillStyle=zone.accent; ctx.shadowColor=zone.accent; ctx.shadowBlur=8;
+  ctx.fillText(text,W/2,ty+th*0.65);
+  ctx.restore(); zoneNotifOpacity-=0.008;
+}
+
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r); ctx.closePath();
+}
+
+// ── Menu ──────────────────────────────────────────────────────────────────────
+function drawMenu() {
+  drawBg(ZONES[0]);
+  stars.forEach(s=>{ ctx.globalAlpha=s.op; ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(s.x,s.y,s.s,0,Math.PI*2); ctx.fill(); });
+  ctx.globalAlpha=1;
+  const cx=W/2;
+  drawUFO(cx, H*0.26, '#00eeff');
+  ctx.textAlign='center';
+  const ts1=Math.min(W*0.13,52), ts2=Math.min(W*0.19,74);
+  const g1=ctx.createLinearGradient(cx-120,0,cx+120,0);
+  g1.addColorStop(0,'#00eeff'); g1.addColorStop(1,'#4488ff');
+  ctx.font=`900 ${ts1}px -apple-system,sans-serif`;
+  ctx.fillStyle=g1; ctx.shadowColor='#00eeff'; ctx.shadowBlur=14;
+  ctx.fillText('ASTEROID',cx,H*0.46);
+  const g2=ctx.createLinearGradient(cx-100,0,cx+100,0);
+  g2.addColorStop(0,'#ffffff'); g2.addColorStop(1,'#00eeff');
+  ctx.font=`900 ${ts2}px -apple-system,sans-serif`;
+  ctx.fillStyle=g2; ctx.shadowColor='#00eeff'; ctx.shadowBlur=20;
+  ctx.fillText('DODGE',cx,H*0.46+ts1+10); ctx.shadowBlur=0;
+  ctx.font=`500 15px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.50)';
+  ctx.fillText('by Alex Kozak',cx,H*0.46+ts1+38);
+  if (highScore>0) {
+    ctx.font=`500 14px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.35)';
+    ctx.fillText('Рекорд',cx,H*0.67);
+    ctx.font=`700 40px -apple-system,sans-serif`; ctx.fillStyle='#ffcc00';
+    ctx.shadowColor='#ffcc00'; ctx.shadowBlur=10;
+    ctx.fillText(String(highScore).padStart(5,'0'),cx,H*0.67+48); ctx.shadowBlur=0;
+  }
+  const bw=200,bh=56,by=H*0.80;
+  const bg=ctx.createLinearGradient(cx-bw/2,0,cx+bw/2,0);
+  bg.addColorStop(0,'#00eeff'); bg.addColorStop(1,'#cc44ff');
+  ctx.fillStyle=bg; roundRect(ctx,cx-bw/2,by,bw,bh,28); ctx.fill();
+  ctx.font=`700 21px -apple-system,sans-serif`; ctx.fillStyle='#000'; ctx.shadowBlur=0;
+  ctx.fillText('ИГРАТЬ',cx,by+bh*0.65);
+  ctx.font=`400 13px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.28)';
+  ctx.fillText('Веди пальцем влево – вправо',cx,H*0.80+bh+20);
+  requestAnimationFrame(()=>{ if(state==='menu') drawMenu(); });
+}
+
+// ── Game Over ─────────────────────────────────────────────────────────────────
+function drawGameOver() {
+  drawBg(zone); drawStars(zone); drawParticles(); ctx.globalAlpha=1;
+  ctx.fillStyle='rgba(0,0,0,0.80)'; ctx.fillRect(0,0,W,H);
+  const cx=W/2; ctx.textAlign='center';
+  const g=ctx.createLinearGradient(cx-120,0,cx+120,0);
+  g.addColorStop(0,'#ff4444'); g.addColorStop(1,'#ff8800');
+  ctx.font=`900 ${Math.min(W*0.13,50)}px -apple-system,sans-serif`;
+  ctx.fillStyle=g; ctx.shadowColor='#ff4444'; ctx.shadowBlur=16;
+  ctx.fillText('УНИЧТОЖЕН!',cx,H*0.24); ctx.shadowBlur=0;
+  ctx.font=`500 15px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.45)';
+  ctx.fillText('Счёт',cx,H*0.36);
+  ctx.font=`900 64px -apple-system,sans-serif`; ctx.fillStyle='#fff';
+  ctx.fillText(String(score).padStart(5,'0'),cx,H*0.36+72);
+  if (score>0&&score>=highScore) {
+    ctx.font=`700 16px -apple-system,sans-serif`; ctx.fillStyle='#ffcc00';
+    ctx.shadowColor='#ffcc00'; ctx.shadowBlur=10;
+    ctx.fillText('НОВЫЙ РЕКОРД! 🏆',cx,H*0.36+100); ctx.shadowBlur=0;
+  } else if (highScore>0) {
+    ctx.font=`400 14px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.35)';
+    ctx.fillText('Рекорд: '+String(highScore).padStart(5,'0'),cx,H*0.36+100);
+  }
+  ctx.font=`600 13px -apple-system,sans-serif`; ctx.fillStyle=zone.accent+'cc';
+  ctx.fillText('Зона: '+zone.name,cx,H*0.36+122);
+  const bw=195,bh=54,by=H*0.63;
+  const bg=ctx.createLinearGradient(cx-bw/2,0,cx+bw/2,0);
+  bg.addColorStop(0,'#00eeff'); bg.addColorStop(1,'#cc44ff');
+  ctx.fillStyle=bg; roundRect(ctx,cx-bw/2,by,bw,bh,27); ctx.fill();
+  ctx.font=`700 20px -apple-system,sans-serif`; ctx.fillStyle='#000';
+  ctx.fillText('ЕЩЁ РАЗ',cx,by+bh*0.65);
+  ctx.font=`500 15px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.40)';
+  ctx.fillText('Меню',cx,H*0.63+bh+34);
+  ctx.font=`300 11px -apple-system,sans-serif`; ctx.fillStyle='rgba(255,255,255,0.25)';
+  ctx.fillText('by Alex Kozak',cx,H-30);
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────────────
+function loop(ts) {
+  if (state!=='play') return;
+  if (!lastTime) lastTime=ts;
+  const dt=Math.min((ts-lastTime)/1000,0.05); lastTime=ts;
+  if (playerAlive) { elapsed+=dt; score=Math.floor(elapsed*10); }
+  const newZone=getZone(elapsed);
+  if (newZone.name!==zone.name) { zone=newZone; showZoneNotif(zone.name); }
+  const speedMult=1+elapsed/30;
+  stars.forEach((s,i)=>{ s.y+=s.spd*speedMult; if(s.y>H+4){s.y=-4;s.x=Math.random()*W;} s.col=zone.starCols[i%zone.starCols.length]; });
+  const spawnInt=Math.max(0.25,0.88-elapsed*0.010);
+  spawnAccum+=dt;
+  if (spawnAccum>=spawnInt&&playerAlive) { asteroids.push(makeAsteroid(zone,elapsed)); spawnAccum=0; }
+  const aMult=1+elapsed/26;
+  asteroids=asteroids.filter(a=>{ a.y+=a.spd*aMult; a.rot+=a.rotSpd; return a.y<H+a.size; });
+  particles=particles.filter(p=>{ p.x+=p.vx;p.y+=p.vy;p.vy+=0.18;p.life-=0.030; return p.life>0; });
+  if (playerAlive) {
+    const py=H-130, ps=44;
+    for (const a of asteroids) {
+      if (Math.abs(a.x-playerX)<(ps+a.size)/2*0.60&&Math.abs(a.y-py)<(ps+a.size)/2*0.60) {
+        explode(playerX,py,zone.accent); playerAlive=false;
+        if (score>highScore) { highScore=score; localStorage.setItem('astHS',highScore); }
+        setTimeout(()=>{ state='over'; drawGameOver(); },900);
+        break;
+      }
+    }
+  }
+  drawBg(zone); drawStars(zone);
+  asteroids.forEach(drawAsteroid); drawParticles();
+  if (playerAlive) drawUFO(playerX,H-130,zone.accent);
+  drawHUD(); drawZoneNotif();
+  requestAnimationFrame(loop);
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────────
+function handleTap(cx,cy) {
+  if (state==='menu') { const by=H*0.80; if(cy>=by&&cy<=by+56) startGame(); return; }
+  if (state==='over') {
+    const by=H*0.63;
+    if (cy>=by&&cy<=by+54) { startGame(); return; }
+    if (cy>=by+68&&cy<=by+108) { state='menu'; initStars(); drawMenu(); return; }
+    startGame();
+  }
+}
+function handleMove(x) { if(state==='play') playerX=Math.min(Math.max(x,22),W-22); }
+canvas.addEventListener('touchstart',e=>{ e.preventDefault(); handleTap(e.touches[0].clientX,e.touches[0].clientY); handleMove(e.touches[0].clientX); },{passive:false});
+canvas.addEventListener('touchmove', e=>{ e.preventDefault(); handleMove(e.touches[0].clientX); },{passive:false});
+canvas.addEventListener('mousedown', e=>{ handleTap(e.clientX,e.clientY); handleMove(e.clientX); });
+canvas.addEventListener('mousemove', e=>{ if(e.buttons) handleMove(e.clientX); });
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+initStars(); zone=ZONES[0]; drawMenu();
+</script>
+</body>
+</html>
